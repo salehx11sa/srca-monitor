@@ -1,10 +1,15 @@
-"""X: يدخل بكوكيز حساب الرصد، يحقن أداة الجمع، ويرجع المنشورات بالشكل الموحد. قراءة فقط."""
+"""X: الأساسي عبر Apify (x_apify.py، بدون حساب X). الطريقة القديمة (متصفح + كوكيز حساب الرصد) احتياط مقفل
+افتراضيًا (X_USE_BROWSER=1). يرجع المنشورات بالشكل الموحد. قراءة فقط."""
 import json, time
 from pathlib import Path
 
 from .. import config
 from ..util import item, log, parse_dt
-from .browser import chrome
+
+
+def chrome(*a, **k):  # يُحمَّل المتصفح فقط عند الحاجة (المسار الافتراضي لا يحتاجه)
+    from .browser import chrome as _c
+    return _c(*a, **k)
 
 BUDGET = 12 * 60  # أقصى وقت لجمع X في التشغيلة الواحدة (ثانية)
 USE_PENDING = True  # أمر test يوقفه حتى لا يلمس البحوث المؤجلة
@@ -248,6 +253,23 @@ def _run_with(token, cut_unix, keys=None):
 
 
 def collect(cut_dt, keys=None):
+    """الأساسي من 28 نوف 2026: Apify (بدون حساب X — حساب الرصد أُوقف من X بسبب البحث الآلي).
+    طريقة المتصفح بحساب X مقفلة افتراضيًا (X_USE_BROWSER=1 لتشغيلها) حتى لا يُوقف أي حساب ثاني."""
+    if config.X_APIFY_TOKEN:
+        from . import x_apify
+        try:
+            tw, st = x_apify.collect(int(cut_dt.timestamp()), keys, use_pending=USE_PENDING)
+        except x_apify.SourceDown as e:
+            raise SourceDown(str(e))
+        if st["status"] == "FAILED_QUERIES":
+            raise SourceDown("FAILED_QUERIES apify")
+        return [_to_item(t) for t in tw if t.get("id") and t.get("t")], st
+    if not config.X_USE_BROWSER:
+        raise SourceDown("NO_KEY X_APIFY_TOKEN")
+    return _collect_browser(cut_dt, keys)
+
+
+def _collect_browser(cut_dt, keys=None):
     tokens = [t for t in (config.X_AUTH_TOKEN, config.X_AUTH_TOKEN_2) if t]
     if not tokens:
         raise SourceDown("NO_ACCOUNT")
