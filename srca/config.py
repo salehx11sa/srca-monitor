@@ -28,6 +28,10 @@ RUNNER = E("SRCA_RUNNER", "server")  # server | backup
 X_AUTH_TOKEN = E("X_AUTH_TOKEN")
 X_CT0 = E("X_CT0")
 X_AUTH_TOKEN_2 = E("X_AUTH_TOKEN_2")          # حساب X الاحتياطي (لاحقًا)
+# 2026-11-28: حساب الرصد في X أُوقف (البحث الآلي يخالف قواعد X) ← X صار عبر Apify بحساب خاص بالرصد بدون أي حساب X.
+X_APIFY_TOKEN = E("X_APIFY_TOKEN")            # مفتاح Apify الخاص برصد X (لا يُخلط مع APIFY_TOKEN المشترك)
+X_APIFY_MARGIN = float(E("X_APIFY_MARGIN", "0.4"))  # يوقف X قبل نفاد رصيد Apify الشهري بهذا المقدار ($)
+X_USE_BROWSER = E("X_USE_BROWSER", "0") == "1"      # الطريقة القديمة بحساب X — مقفلة حتى لا يُوقف حساب ثاني
 TIKTOK_COOKIES = E("TIKTOK_COOKIES")          # لم يعد مستخدمًا (تيك توك صار عبر Apify)
 APIFY_TOKEN = E("APIFY_TOKEN")
 TAVILY_KEY = E("TAVILY_API_KEY")               # بحث الويب (بديل X وتيك توك + المنتديات) — مجاني 1000/شهر                # تيك توك عبر Apify (الخطة المجانية 5$ شهريًا)
