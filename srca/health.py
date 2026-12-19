@@ -2,7 +2,7 @@
 بلا تكرار: كل عطل = رسالة عند بدايته + رسالة عند رجوعه فقط. الرسائل لصالح وحده (لا تروح للزملاء).
 
 ما يغطيه (إضافة على Healthchecks اللي ينبّه إذا وقف التابلت كله):
-  - X يشتغل ناقص: حد الطلبات (429)، أو تجاوز الوقت، أو على البديل، أو متوقف.
+  - X يشتغل ناقص: حد الطلبات (429)، أو تجاوز الوقت، أو على البديل، أو متوقف، أو أداة Apify ترفض الطلبات (THROTTLED).
   - X يرد بلا أي تغريدة لساعات (غير طبيعي).
   - الجدول ما يتحدث.
   - الملخص اليومي (إشارة «النظام شغّال» اليومية) فات موعده لأي سبب ← يُرسل في أول دورة بعده.
@@ -14,18 +14,19 @@ from .util import now, iso, parse_dt, RIYADH
 
 WINDOW = 6            # آخر 6 دورات (3 ساعات)
 X_BAD_MIN = 4         # 4 دورات ناقصة من آخر 6 = عطل
-X_EMPTY_MIN = 6       # 6 دورات متتالية بلا أي تغريدة = عطل
+X_EMPTY_MIN = 12      # 12 دورة متتالية (6 ساعات) بلا أي تغريدة = عطل — البحوث بالتناوب فالليل الهادي طبيعي
 X_OK_BACK = 3         # 3 دورات سليمة متتالية = رجع
 SHEET_BAD_MIN = 3     # 3 دورات متتالية والجدول ما يتحدث = عطل
 SHEET_OK_BACK = 3     # 3 دورات متتالية سليمة = رجع
-BAD = ("429", "time", "fallback", "down")
+BAD = ("429", "time", "fallback", "down", "throttled")
 
 WHY = {
     "429": "جزء من بحوث X ما اكتمل هالدورة، فممكن يتأخر عليك شي أو يفوتك.",
     "time": "جمع X صار ياخذ وقت أطول من المسموح، فجزء من التغريدات ما ينجمع.",
     "fallback": "جمع X عن طريق Apify ما يشتغل (غالبًا خلص الرصيد الشهري أو المفتاح فيه مشكلة)، والرصد ماشي على بحث بديل أضعف بكثير.",
     "down": "X متوقف تمامًا هو والبحث البديل.",
-    "empty": "X ما جاب ولا تغريدة من 3 ساعات، وهذا غير طبيعي.",
+    "empty": "X ما جاب ولا تغريدة من 6 ساعات، وهذا غير طبيعي.",
+    "throttled": "أداة Apify لسحب التغريدات صارت ترفض أغلب طلبات الحساب المجاني، فـX يتأخر أو يفوتك منه شي.",
 }
 TODO = {
     "429": "غالبًا يرجع لحاله خلال ساعات.",
@@ -33,9 +34,10 @@ TODO = {
     "fallback": "شيك على رصيد حساب Apify الخاص بالرصد (يتجدد كل شهر) أو مفتاح X_APIFY_TOKEN.",
     "down": "شيك على رصيد حساب Apify الخاص بالرصد ومفتاح X_APIFY_TOKEN، وعلى مفتاح بحث الويب.",
     "empty": "ممكن أداة Apify لسحب التغريدات فيها مشكلة.",
+    "throttled": "البحوث المرفوضة تكمل من نقطتها لما تقبل الأداة، فما يضيع شي إلا لو طال الرفض أكثر من يوم.",
 }
 SHORT = {"429": "حد الطلبات", "time": "تجاوز الوقت", "fallback": "على البديل", "down": "متوقف", "empty": "بلا نتائج",
-         "ok": "سليم"}
+         "throttled": "مرفوض من الأداة", "ok": "سليم"}
 
 
 def _t(s):
@@ -63,6 +65,8 @@ def x_state(src):
         return "down"
     if not how.startswith("primary"):
         return None
+    if "THROTTLED" in how:
+        return "throttled"
     if "PARTIAL_429" in how:
         return "429"
     if "PARTIAL_TIME" in how:
@@ -91,7 +95,7 @@ def check(detail, sheet_ok=None):
         alert = st.get("x_alert")
         if not alert:
             bad = [h for h in hist[-WINDOW:] if h[1] in BAD]
-            empty_run = len(last) >= X_EMPTY_MIN and all(x == "empty" for x in last[-X_EMPTY_MIN:])
+            empty_run = len(hist) >= X_EMPTY_MIN and all(h[1] == "empty" for h in hist[-X_EMPTY_MIN:])
             if len(bad) >= X_BAD_MIN or empty_run:
                 why = "empty" if empty_run else Counter(h[1] for h in bad).most_common(1)[0][0]
                 since = (hist[-X_EMPTY_MIN][0] if empty_run else bad[0][0])
