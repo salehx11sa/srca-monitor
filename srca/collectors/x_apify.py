@@ -1,27 +1,25 @@
-"""X عبر Apify (أداة kaitoeasyapi لسحب التغريدات): بدون متصفح وبدون أي حساب X لصالح، فلا يوجد حساب يُوقف.
+"""X عبر Apify (أداة memo23/x-twitter-search-scraper): بدون متصفح وبدون أي حساب X لصالح، فلا يوجد حساب يُوقف.
 
-تحديث 19 ديس 2026 — «حد الاستخدام العادل» للخطة المجانية:
-من 18 ديس صارت الأداة تخدم الحساب المجاني بعدد قليل من التشغيلات في الساعة (~2–3)، والباقي يرجع «نجح» بصفر نتائج
-(سجل التشغيل: FREE_QUEUE_BUSY_SKIP)، وكل تشغيل يقبل 5 بحوث كحد أقصى ويتوقف بعد ~4 طلبات. الكود القديم كان يطلق
-21 تشغيلًا كل دورة فيُرفض أغلبها بصمت. الحل هنا:
-- تشغيل واحد في الدورة (X_APIFY_RUNS) يحمل عدة بحوث (X_APIFY_TERMS) بالتناوب: الأقدم تغطيةً أولًا.
-- لكل بحث مؤشر خاص (x_cursor = آخر وقت غُطّي فيه) ← البحث يكمل من نقطته، فلا فجوة مهما تأخر دوره (حد أقصى 24 ساعة).
-- سجل التشغيل يُقرأ بعد كل تشغيل: لو «رُفض» (حد الاستخدام) لا يتقدم أي مؤشر وتُعلن الحالة THROTTLED (منبّه الأعطال يراها)،
-  ولو توقفت الأداة مبكرًا يتقدم فقط ما ثبت أنه اكتمل.
-- الدفع لكل تغريدة ترجع، وحارس يوقفه قبل نفاد الرصيد الشهري.
-- سياق الردود (ردًا على / أصل النقاش) يُجلب بالمعرّفات في تشغيل واحد فقط إذا نجح البحث.
+تحديث 25 ديس 2026: أداة kaitoeasyapi أُغلقت نهائيًا في 19 ديس (TwitterAPI.io توقفت، HTTP 410) ← انتقلنا إلى memo23.
+حدود الخطة المجانية فيها: 10 تشغيلات في اليوم (تتجدد 00:00 UTC) و100 تغريدة للتشغيل. السعر: 0.005$ للتشغيل + 0.0004$ للتغريدة.
+- كل البحوث الـ21 في تشغيل واحد كل ساعتين ونصف (X_RUN_EVERY_MIN)؛ الدورات بينها ترجع NOT_DUE ولا تكلف شيئًا.
+- لكل بحث مؤشر خاص (x_cursor = آخر وقت غُطّي فيه) ← البحث يكمل من نقطته (حد أقصى 24 ساعة)، والأقدم تغطيةً أولًا.
+- سجل التشغيل يذكر كل بحث وعدد نتائجه: يتقدم مؤشر ما اكتمل فقط. صفر بسبب ضيق الوقت أو السقف لا يُعد اكتمالًا.
+- سقف كل تشغيل يُحسب من الرصيد المتبقي والأيام الباقية في الشهر، فيكفي رصيد 5$ المجاني الشهر كله.
+- سياق الردود من المحفوظ فقط (جلبه مدفوع 0.003$ للتغريدة ويستهلك تشغيلًا) إلا إذا X_APIFY_CONTEXT=1.
 - المفتاح: X_APIFY_TOKEN (حساب Apify خاص بالرصد) — لا يُستخدم APIFY_TOKEN لأنه مشترك مع مشاريع أخرى."""
 import json, re, time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from .. import config
-from ..util import log, post, get
+from ..util import RIYADH, log, parse_dt, post, get
 
-ACTOR = "kaitoeasyapi~twitter-x-data-tweet-scraper-pay-per-result-cheapest"
+ACTOR = "memo23~x-twitter-search-scraper"
 API = "https://api.apify.com/v2"
-RUN_CHARGE_CAP = 0.012  # أقصى تكلفة للتشغيل الواحد (≈85 تغريدة) — حماية من بحث ينفجر
-PARENT_CAP = 8       # أقصى تغريدات سياق (أصل الرد + أصل النقاش) تُجلب في الدورة
+START_USD, TWEET_USD = 0.005, 0.0004  # رسوم التشغيل، وسعر التغريدة
+MIN_TWEETS = 20      # أقل سقف مفيد للتشغيل (صفحة واحدة)
+PARENT_CAP = 8       # أقصى تغريدات سياق (أصل الرد + أصل النقاش) تُجلب إذا فُعّل X_APIFY_CONTEXT
 FLOOR_H = 24         # أقصى رجوع للخلف لأي بحث (ساعات)
 OVERLAP = 120        # ثوانٍ تداخل عند تقديم المؤشر (تغريدات تتأخر فهرستها)
 
@@ -51,7 +49,7 @@ def _h():
 
 
 def usage():
-    """(المصروف هذا الشهر، الحد) بالدولار — أو (None, None) لو تعذر."""
+    """(المصروف هذا الشهر، الحد بالدولار، الأيام الباقية على التجديد) — أو (None, None, None) لو تعذر."""
     try:
         r = get(API + "/users/me/limits", headers=_h(), retries=1, timeout=20)
         if r.status_code == 401:
@@ -59,12 +57,26 @@ def usage():
         d = r.json().get("data", {})
         used = float((d.get("current") or {}).get("monthlyUsageUsd") or 0)
         cap = float((d.get("limits") or {}).get("maxMonthlyUsageUsd") or 5)
-        return used, cap
+        end = _ts((d.get("monthlyUsageCycle") or {}).get("endAt"))
+        days = max(0.1, (end - time.time()) / 86400) if end else 30.0
+        return used, cap, days
     except SourceDown:
         raise
     except Exception as e:
         log.warning("X: تعذر قراءة رصيد Apify: %s", str(e)[:100])
-        return None, None
+        return None, None, None
+
+
+def _budget(used, cap, days):
+    """سقف تغريدات هذا التشغيل: ضعف النصيب العادل من الرصيد الباقي (يسمح بالذروة، ويصحح نفسه بعدها)."""
+    if used is None:
+        return min(40, config.X_RUN_TWEETS)
+    left = cap - config.X_APIFY_MARGIN - used
+    if left < START_USD + MIN_TWEETS * TWEET_USD:
+        raise SourceDown(f"BUDGET رصيد Apify للرصد {used:.2f}$ من {cap:.0f}$")
+    runs = max(1.0, days * min(config.X_RUNS_DAY, 1440 / config.X_RUN_EVERY_MIN))
+    n = int((min(left, 2 * left / runs) - START_USD) / TWEET_USD)
+    return max(MIN_TWEETS, min(config.X_RUN_TWEETS, n))
 
 
 def _get_log(run_id):
@@ -75,27 +87,37 @@ def _get_log(run_id):
         return ""
 
 
-def _parse_log(txt):
-    """ملخص سجل التشغيل: هل رُفض بسبب حد الاستخدام؟ كم بحث قبلت الأداة؟ هل توقفت مبكرًا؟"""
-    g = lambda pat, d=None: (re.search(pat, txt) or [None, d])[1]
-    st = g(r"\[RunSummary\] status=(\w+)")
-    return {
-        "log": bool(txt),
-        "summary": st,
-        "throttled": st == "FREE_QUEUE_BUSY_SKIP" or "fair-use limit reached" in txt,
-        "accepted": int(g(r"searchTerms=(\d+)", -1)),
-        "early": "stopping remaining terms early" in txt,
-        "gw": int(g(r"gw_calls=(\d+)", 0)),
-        "real": int(g(r"\breal=(\d+)", 0)),
-        "capped": int(g(r"capped=(\d+)", 0)),
-        "max_items": int(g(r"max_items=(\d+)", 0)),
-    }
+_nq = lambda q: re.sub(r'[\\"\s]+', " ", q or "").strip()  # توحيد نص البحث للمقارنة (علامات التنصيص والهروب)
+_LOG_Q = re.compile(r"\[SEARCH\] (.*?) \[(?:Latest|Top|Media)\]: (\d+) tweet")
 
 
-def _run(body, timeout=150):
-    """تشغيل واحد للأداة ← (التغريدات، ملخص السجل). لا يعتبر «نجح» بصفر نتائج نجاحًا حتى يقرأ السجل."""
-    r = post(f"{API}/acts/{ACTOR}/runs", params={"waitForFinish": 60, "maxTotalChargeUsd": RUN_CHARGE_CAP},
-             json=body, headers=_h(), retries=1, timeout=90)
+def _parse_log(txt, terms, max_items):
+    """ملخص السجل: أي بحث اكتمل فعلًا وكم رجّع، وهل رُفض التشغيل (الحد اليومي)."""
+    done, total, dead, seen = {}, 0, False, 0
+    want = {_nq(t): i for i, t in enumerate(terms)}
+    for ln in (txt or "").splitlines():
+        if "[deadline]" in ln and "stopping" in ln:
+            dead = True  # أي بحث يُذكر بعدها لم يكتمل (حتى لو كُتب له صفر)
+        m = _LOG_Q.search(ln)
+        if not m:
+            continue
+        n = int(m.group(2))
+        seen += 1
+        total += n
+        i = want.get(_nq(m.group(1)))
+        if i is not None and not dead and total < max_items:
+            done[i] = n
+    lim = re.search(r"\[LIMITS\][^\n]*?run (\d+) of (\d+)", txt or "")
+    return {"log": bool(txt), "done": done, "dead": dead, "full": total >= max_items,
+            "throttled": bool(txt) and not seen and "[LIMITS]" in txt,
+            "runs": f"{lim.group(1)}/{lim.group(2)}" if lim else ""}
+
+
+def _run(body, cap_usd, timeout=330):
+    """تشغيل واحد للأداة ← (الصفوف، نص السجل، وقت البداية)."""
+    # بلا إعادة محاولة عند الإطلاق: طلب مكرر = تشغيل ثانٍ محسوب من العشرة
+    r = post(f"{API}/acts/{ACTOR}/runs", params={"waitForFinish": 60, "maxTotalChargeUsd": round(cap_usd, 4), "timeout": 300},
+             json=body, headers=_h(), retries=0, timeout=90)
     if r.status_code == 401:
         raise SourceDown("NO_KEY bad token")
     if r.status_code == 402:
@@ -107,46 +129,43 @@ def _run(body, timeout=150):
     while run.get("status") in ("READY", "RUNNING") and time.time() < t_end:
         r = get(f"{API}/actor-runs/{rid}", params={"waitForFinish": 60}, headers=_h(), retries=1, timeout=90)
         run = (r.json() or {}).get("data") or run
-    if run.get("status") != "SUCCEEDED":
+    if run.get("status") not in ("SUCCEEDED", "TIMED-OUT"):
         raise RuntimeError(f"RUN_{run.get('status')}")
     r = get(f"{API}/datasets/{run.get('defaultDatasetId')}/items", params={"clean": 1, "format": "json"},
             headers=_h(), retries=1, timeout=40)
     d = r.json() if r.status_code == 200 else None
     if not isinstance(d, list):
         raise RuntimeError("BAD_RESPONSE")
-    tw = [t for t in d if isinstance(t, dict) and t.get("type") == "tweet" and t.get("id")]
-    info = _parse_log(_get_log(rid))
-    info["run"], info["started"] = rid, run.get("startedAt")
-    return tw, info
-
-
-def _dt(s):
-    try:
-        return datetime.strptime(s, "%a %b %d %H:%M:%S %z %Y").astimezone(timezone.utc)
-    except Exception:
-        return None
+    tw = [t for t in d if isinstance(t, dict) and t.get("type") in ("tweet", "reply") and t.get("tweetId")]
+    if d and not tw:
+        raise RuntimeError("BAD_FIELDS")  # تغيّر شكل المخرجات: عطل صريح بدل صفر صامت
+    return tw, _get_log(rid), run.get("startedAt")
 
 
 def _conv(t):
-    """تغريدة Apify ← نفس الشكل المختصر اللي يرجعه x_collector.js (عشان باقي الكود ما يتغير)."""
-    a = t.get("author") or {}
-    q = t.get("quoted_tweet") or None
-    qa = (q or {}).get("author") or {}
-    d = _dt(t.get("createdAt") or "")
-    media = ((t.get("extendedEntities") or {}).get("media") or [])
+    """صف الأداة ← نفس الشكل المختصر اللي يرجعه x_collector.js (عشان باقي الكود ما يتغير)."""
+    d = parse_dt(t.get("createdAt"))
+    tx = t.get("text") or ""
+    rid = str(t.get("inReplyToTweetId") or "")
+    at = re.match(r"\s*@(\w+)", tx) if rid else None  # الأداة لا ترجع اسم صاحب الأصل؛ يُؤخذ من أول إشارة في الرد
+    qt = t.get("quotedText") or ""
     return {
-        "id": str(t["id"]), "sn": a.get("userName", ""), "nm": a.get("name", ""),
-        "vt": a.get("verifiedType") or ("Blue" if a.get("isBlueVerified") else ""),
-        "loc": a.get("location", "") or "", "fo": a.get("followers"),
-        "t": d.isoformat().replace("+00:00", "Z") if d else None, "tx": t.get("text") or "",
-        "rp": t.get("inReplyToUsername") or "", "rpId": str(t.get("inReplyToId") or ""),
-        "conv": str(t.get("conversationId") or ""),
-        "rt": bool(t.get("retweeted_tweet") or t.get("isRetweet")),
-        "qt": ("@" + (qa.get("userName") or "") + ": " + (q.get("text") or "")) if q else "",
-        "md": ",".join(m.get("type", "") for m in media if isinstance(m, dict)),
-        "m": {"rep": t.get("replyCount"), "rt": t.get("retweetCount"), "like": t.get("likeCount"),
-              "q": t.get("quoteCount"), "views": t.get("viewCount")},
+        "id": str(t["tweetId"]), "sn": t.get("authorHandle") or "", "nm": t.get("authorName") or "",
+        "vt": "Blue" if t.get("authorVerified") else "", "loc": t.get("authorLocation") or "", "fo": t.get("authorFollowers"),
+        "t": d.isoformat().replace("+00:00", "Z") if d else None, "tx": tx,
+        "rp": at.group(1) if at else "", "rpId": rid, "conv": str(t.get("conversationId") or ""),
+        "rt": bool(t.get("isRetweet")),
+        "qt": f"@{_name(t.get('quotedAuthor'))}: {qt}" if qt or t.get("isQuote") else "",
+        "md": ",".join(["photo"] * len(t.get("photos") or []) + ["video"] * len(t.get("videos") or [])),
+        "m": {"rep": t.get("replies"), "rt": t.get("retweets"), "like": t.get("likes"),
+              "q": t.get("quotes"), "views": t.get("views")},
     }
+
+
+def _name(a):
+    if isinstance(a, dict):
+        a = a.get("handle") or a.get("username") or a.get("name")
+    return str(a or "").lstrip("@")
 
 
 _TOK = re.compile(r'"([^"]+)"|(\S+)')
@@ -241,11 +260,9 @@ def _context(db):
     known = _known([i for i in want if i not in have])
     fetch = [i for i in want if i not in have and i not in known][:PARENT_CAP]
     got = {}
-    if fetch:
+    if fetch and config.X_APIFY_CONTEXT:
         try:
-            ctx, ci = _run({"tweetIDs": fetch, "maxItems": max(20, len(fetch))}, timeout=120)
-            if ci.get("throttled"):
-                log.info("X: سياق الردود مؤجل (حد الاستخدام المجاني)")
+            ctx, _, _ = _run({"tweetUrls": fetch, "maxItems": max(20, len(fetch))}, START_USD + 0.003 * len(fetch))
             for t in ctx:
                 c = _conv(t)
                 c["qs"] = ["parent"]
@@ -270,16 +287,37 @@ def _context(db):
             db[i] = c
 
 
+def _slot():
+    """هل حان وقت تشغيل جديد؟ يرجع (حالة المواعيد، None) أو (الحالة، وقت التشغيل القادم)."""
+    from .. import store
+    st = store.kv_get("x_slot") or {}
+    day = time.strftime("%Y-%m-%d", time.gmtime(time.time()))  # عدّاد الأداة يتجدد 00:00 UTC
+    if st.get("day") != day:
+        st.update(day=day, n=0)
+    # تعثر مرة: محاولة أسرع بعد ساعة. تعثر متكرر: الموعد العادي (حتى لا تُحرق التشغيلات العشرة ولا بحث الويب)
+    wait = 60 if st.get("fails") == 1 else config.X_RUN_EVERY_MIN
+    nxt = (st.get("last") or 0) + wait * 60
+    if st["n"] >= config.X_RUNS_DAY:
+        nxt = max(nxt, (int(time.time()) // 86400 + 1) * 86400)
+    return st, (nxt if time.time() < nxt - 300 else None)  # 5 دقائق سماح لأن الدورة لا تبدأ بالثانية
+
+
 def collect(cut_unix, keys=None, use_pending=True):
-    """يرجع (قائمة التغريدات بالشكل المختصر، الحالة). keys=None ← التناوب على كل البحوث بمؤشراتها."""
+    """يرجع (قائمة التغريدات بالشكل المختصر، الحالة). keys=None ← كل البحوث بمؤشراتها عند حلول الموعد."""
     if not config.X_APIFY_TOKEN:
         raise SourceDown("NO_KEY")
     from .. import store
-    used, cap = usage()
-    if used is not None and used >= cap - config.X_APIFY_MARGIN:
-        raise SourceDown(f"BUDGET رصيد Apify للرصد {used:.2f}$ من {cap:.0f}$")
     full = not keys and use_pending
     now_u = int(time.time())
+    if full:
+        slot, nxt = _slot()
+        if nxt:
+            return [], {"status": "NOT_DUE", "rl": "next=" + (datetime.fromtimestamp(nxt, RIYADH)).strftime("%H:%M")}
+        # تُسجَّل المحاولة قبل بدايتها: أي عطل (رصيد، شبكة، انقطاع) ينتظر موعده ولا يتكرر كل نصف ساعة
+        slot.update(last=now_u, fails=(slot.get("fails") or 0) + 1)
+        store.kv_set("x_slot", slot)
+    used, cap, days = usage()
+    max_items = _budget(used, cap, days)
     floor = now_u - FLOOR_H * 3600
     cur = {}
     if full:
@@ -288,97 +326,76 @@ def collect(cut_unix, keys=None, use_pending=True):
                    if k in QS and isinstance(v, (int, float))}
         except Exception:
             cur = {}
-        old = {}
-        try:  # ترحيل: البحوث المؤجلة من الكود القديم تبدأ من نقطتها
-            old = {k: int(v) for k, v in (store.kv_get("x_pending") or {}).items() if k in QS}
-        except Exception:
-            pass
         for k in QS:
-            cur.setdefault(k, old.get(k, cut_unix))
-            cur[k] = max(cur[k], floor)
+            cur[k] = max(cur.get(k, cut_unix), floor)
     pool = [k for k in (keys or QS) if k in QS] or list(QS)[:1]
-    db, qlog, done_keys, throttled, notes = {}, [], [], False, []
+    batch = _pick(pool, cur, len(pool)) if full else pool[:3]
+    qmax = min(max_items, config.X_QUERY_TWEETS, max(20, max_items // 3))  # حتى لا يأكل بحث كثيف حصة غيره
+    terms = [f"({QS[k]}) since_time:{cur.get(k, cut_unix)}" for k in batch]
     t0 = time.time()
-    for _ in range(max(1, config.X_APIFY_RUNS)):
-        left = [k for k in pool if k not in done_keys and k not in [q["k"] for q in qlog]]
-        if not left:
-            break
-        batch = _pick(left, cur, config.X_APIFY_TERMS) if full else left[:config.X_APIFY_TERMS]
-        terms = [f"({QS[k]}) since_time:{cur.get(k, cut_unix) if full else cut_unix}" for k in batch]
-        try:
-            tw, info = _run({"searchTerms": terms, "maxItems": config.X_APIFY_MAX, "queryType": "Latest"})
-        except SourceDown:
-            raise
-        except Exception as e:
-            for k in batch:
-                qlog.append({"k": k, "status": "ERR", "err": f"{type(e).__name__}: {str(e)[:80]}"})
-            notes.append("ERR")
-            break
-        conv = [_conv(t) for t in tw]
-        per = {k: 0 for k in batch}
-        for t in conv:
-            if not t.get("t"):
-                continue
-            hit = [k for k in batch if _match(k, t)] or batch[:1]
-            for k in hit:
-                per[k] += 1
-            if t["id"] not in db:
-                t["qs"] = hit
-                db[t["id"]] = t
-            else:
-                db[t["id"]]["qs"] = sorted(set(db[t["id"]]["qs"]) | set(hit))
-        if info["throttled"] or (not info["log"] and not conv):
-            throttled = True
-            for k in batch:
-                qlog.append({"k": k, "status": "THROTTLED"})
-            notes.append("THROTTLED" if info["throttled"] else "NOLOG")
-            break  # لا نطلق تشغيلًا ثانيًا وهو مرفوض — قد يُحسب علينا
-        n_ok = len(batch) if info["accepted"] < 0 else min(len(batch), info["accepted"])
-        if info["early"]:
-            last = max([i for i, k in enumerate(batch) if per[k]] or [-1])
-            n_ok = min(n_ok, last + 1 if info["real"] else min(info["gw"], n_ok))
-            notes.append("EARLY")
-        started = _ts(info.get("started")) or now_u
-        for i, k in enumerate(batch):
-            if i < n_ok:
-                done_keys.append(k)
-                if full:
-                    cur[k] = max(cur.get(k, 0), started - OVERLAP)
-                capd = per[k] >= config.X_APIFY_MAX // max(1, len(batch)) and info["capped"]
-                qlog.append({"k": k, "got": per[k], "status": "CAP" if capd else "end"})
-            else:
-                qlog.append({"k": k, "status": "CUT"})
     if full:
-        try:
-            store.kv_set("x_cursor", cur)
-            store.kv_set("x_pending", {})
-        except Exception as e:
-            log.info("X: تعذر حفظ مؤشرات البحوث: %s", str(e)[:80])
-    if db and not throttled and config.X_APIFY_CONTEXT:
+        slot["n"] = slot.get("n", 0) + 1
+        store.kv_set("x_slot", slot)
+    try:
+        tw, txt, started = _run({"searchQueries": terms, "searchType": "Latest", "maxItems": max_items,
+                                 "maxTweetsPerQuery": qmax, "includeProfile": False},
+                                START_USD + (max_items + 5) * TWEET_USD)
+    except SourceDown:
+        raise
+    except Exception as e:
+        raise SourceDown(f"RUN {type(e).__name__}: {str(e)[:90]}")
+    info = _parse_log(txt, terms, max_items)
+    db, per, by_q = {}, {k: 0 for k in batch}, {_nq(q): k for q, k in zip(terms, batch)}
+    for raw in tw:
+        t = _conv(raw)
+        if not t.get("t"):
+            continue
+        k0 = by_q.get(_nq(raw.get("searchQuery")))
+        hit = sorted({k for k in batch if _match(k, t)} | ({k0} if k0 else set())) or batch[:1]
+        per[k0 or hit[0]] += 1
+        if t["id"] not in db:
+            t["qs"] = hit
+            db[t["id"]] = t
+    done_keys = [batch[i] for i in sorted(info["done"])]
+    if not info["log"]:  # تعذر قراءة السجل: يكتمل فقط ما رجّع شيئًا والسقف لم يُبلغ
+        done_keys = [k for k in batch if per[k]] if len(tw) < max_items else []
+    qlog = [{"k": k, "got": per[k], "status": ("CAP" if per[k] >= qmax else "end") if k in done_keys else "CUT"} for k in batch]
+    notes = [n for n, on in (("DEADLINE", info["dead"]), ("FULL", info["full"]), ("NOLOG", not info["log"])) if on]
+    throttled = info["throttled"] and not db
+    if full:
+        started = _ts(started) or now_u
+        for k in done_keys:
+            cur[k] = max(cur[k], started - OVERLAP)
+        store.kv_set("x_cursor", cur)
+        if db or done_keys:
+            slot["fails"] = 0
+            store.kv_set("x_slot", slot)
+    if db:
         try:
             _context(db)
         except SourceDown:
             raise
         except Exception as e:
             log.warning("X: تعذر جلب سياق الردود: %s", str(e)[:120])
-    lag = round((now_u - min(cur.values())) / 3600, 1) if cur else None
-    status = "THROTTLED" if throttled else ("DONE" if done_keys else "FAILED_QUERIES")
-    caps = [q["k"] for q in qlog if q.get("status") == "CAP"]
+    status = "THROTTLED" if throttled else ("DONE" if db or done_keys else "FAILED_QUERIES")
+    caps = [q["k"] for q in qlog if q["status"] == "CAP"]
     if caps:
         log.info("X: بحوث وصلت السقف (ممكن فاتها شي): %s", ",".join(caps))
-    try:
-        u2, c2 = usage()
-        if u2 is not None:
-            store.kv_set("x_apify_usage", {"used": round(u2, 3), "cap": c2})
-    except Exception:
+        notes.append("CAP:" + "".join(caps))
+    u2, c2, _ = usage()
+    if u2 is None:
         u2, c2 = used, cap
+    else:
+        store.kv_set("x_apify_usage", {"used": round(u2, 3), "cap": c2})
     log.info("X (Apify): %s تغريدة، %s بحث مكتمل %s في %.0f ث", len(db), len(done_keys), ",".join(notes), time.time() - t0)
     rl = f"apify {u2:.2f}/{c2:.0f}$" if u2 is not None else "apify"
-    if lag is not None:
-        rl += f" lag={lag}h"
-    return list(db.values()), {"status": status, "queries": qlog, "done": len(done_keys),
-                               "total": len(pool) if not full else len(QS), "rl": rl, "account": "apify",
-                               "keys": "".join(done_keys) + ("" if not notes else " " + ",".join(notes))}
+    rl += f" max={max_items}" + (f" run={info['runs']}" if info["runs"] else "")
+    if cur:
+        rl += f" lag={round((now_u - min(cur.values())) / 3600, 1)}h"
+    if notes:
+        rl += " " + ",".join(notes)
+    return list(db.values()), {"status": status, "queries": qlog, "done": len(done_keys), "total": len(batch), "rl": rl,
+                               "account": "apify", "keys": "".join(done_keys)}
 
 
 def _ts(s):
