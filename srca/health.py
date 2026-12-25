@@ -12,21 +12,22 @@ from collections import Counter
 from . import notify, store
 from .util import now, iso, parse_dt, RIYADH
 
-# X يُجمع كل ساعتين ونصف (والتعثر الأول يُعاد بعد ساعة)؛ الدورات بين المواعيد (skip) لا تُحسب هنا
+# X يُجمع كل نصف ساعة (xfeedapi)؛ الدورات التي لا يُحكم عليها (skip) لا تُحسب هنا. على الاحتياط المحاولات كل ساعتين ونصف
 WINDOW = 3            # آخر 3 محاولات جمع
 X_BAD_MIN = 2         # محاولتان ناقصتان من آخر 3 = عطل
-X_EMPTY_MIN = 4       # 4 محاولات متتالية (~10 ساعات) بلا أي تغريدة = عطل
-X_OK_BACK = 2         # محاولتان سليمتان متتاليتان = رجع
+X_EMPTY_MIN = 12      # 12 محاولة متتالية (6 ساعات) بلا أي تغريدة = عطل
+X_OK_BACK = 3         # 3 محاولات سليمة متتالية = رجع
 SHEET_BAD_MIN = 3     # 3 دورات متتالية والجدول ما يتحدث = عطل
 SHEET_OK_BACK = 3     # 3 دورات متتالية سليمة = رجع
-BAD = ("429", "time", "fallback", "down", "throttled")
+BAD = ("429", "time", "fallback", "down", "throttled", "reserve")
 
 WHY = {
     "429": "جزء من بحوث X ما اكتمل هالدورة، فممكن يتأخر عليك شي أو يفوتك.",
     "time": "جمع X صار ياخذ وقت أطول من المسموح، فجزء من التغريدات ما ينجمع.",
     "fallback": "جمع X عن طريق Apify ما يشتغل (غالبًا خلص الرصيد الشهري أو المفتاح فيه مشكلة)، والرصد ماشي على بحث بديل أضعف بكثير.",
     "down": "X متوقف تمامًا هو والبحث البديل.",
-    "empty": "X ما جاب ولا تغريدة من حوالي 10 ساعات، وهذا غير طبيعي.",
+    "empty": "X ما جاب ولا تغريدة من 6 ساعات، وهذا غير طبيعي.",
+    "reserve": "أداة X الأساسية واقفة، والاحتياط شغّال بدالها. يعني X صار ينفحص كل ساعتين ونص بدل كل نص ساعة.",
     "throttled": "أداة Apify لسحب التغريدات صارت ترفض أغلب طلبات الحساب المجاني، فـX يتأخر أو يفوتك منه شي.",
 }
 TODO = {
@@ -35,10 +36,11 @@ TODO = {
     "fallback": "شيك على رصيد حساب Apify الخاص بالرصد (يتجدد كل شهر) أو مفتاح X_APIFY_TOKEN.",
     "down": "شيك على رصيد حساب Apify الخاص بالرصد ومفتاح X_APIFY_TOKEN، وعلى مفتاح بحث الويب.",
     "empty": "ممكن أداة Apify لسحب التغريدات فيها مشكلة.",
+    "reserve": "ما يضيع شي، بس يتأخر.",
     "throttled": "البحوث المرفوضة تكمل من نقطتها لما تقبل الأداة، فما يضيع شي إلا لو طال الرفض أكثر من يوم.",
 }
 SHORT = {"429": "حد الطلبات", "time": "تجاوز الوقت", "fallback": "على البديل", "down": "متوقف", "empty": "بلا نتائج",
-         "throttled": "مرفوض من الأداة", "ok": "سليم"}
+         "throttled": "مرفوض من الأداة", "reserve": "على الأداة الاحتياطية", "ok": "سليم"}
 
 
 def _t(s):
@@ -66,6 +68,8 @@ def x_state(src):
         return "down"
     if not how.startswith("primary"):
         return None
+    if "DONE_RESERVE" in how:
+        return "reserve"
     if "THROTTLED" in how:
         return "throttled"
     if "PARTIAL_429" in how:
@@ -190,7 +194,7 @@ def summary(detail, status, sheet_ok=None):
              "apps": "التطبيقات", "reddit": "ريديت", "web": "المنتديات", "maps": "الخرائط"}
     parts = []
     for k, v in (detail.get("sources") or {}).items():
-        how = (v.get("how") or "")[:160]  # يشمل نص الخطأ لو المصدر على البديل (تشخيص عن بعد)
+        how = (v.get("how") or "")[:260]  # يشمل نص الخطأ لو المصدر على البديل (تشخيص عن بعد)
         parts.append(f"{names.get(k, k)}: {how} n={v.get('n', 0)}")
     tail = (f"الحالة {status} | جديد {detail.get('new', 0)} | مرشح {detail.get('candidates', 0)} | "
             f"مرتبط {detail.get('relevant', 0)} | تنبيهات مهمة {detail.get('urgent', 0)} اعتيادي {detail.get('grouped', 0)}"

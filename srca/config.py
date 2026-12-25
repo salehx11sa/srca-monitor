@@ -32,7 +32,10 @@ X_AUTH_TOKEN_2 = E("X_AUTH_TOKEN_2")          # حساب X الاحتياطي (�
 X_APIFY_TOKEN = E("X_APIFY_TOKEN")            # مفتاح Apify الخاص برصد X (لا يُخلط مع APIFY_TOKEN المشترك)
 X_APIFY_MARGIN = float(E("X_APIFY_MARGIN", "0.4"))  # يوقف X قبل نفاد رصيد Apify الشهري بهذا المقدار ($)
 # 2026-12-25: الأداة صارت memo23 (kaitoeasyapi أُغلقت). المجاني: 10 تشغيلات/يوم و100 تغريدة/تشغيل ← كل البحوث كل ساعتين ونصف
-X_RUN_EVERY_MIN = int(E("X_RUN_EVERY_MIN", "150"))  # دقائق بين تشغيلات X
+# 2026-12-25 (م): الأساسي صار xfeedapi كل نصف ساعة، وmemo23 احتياط نائم بهذه الحدود
+X_XFEED = E("X_XFEED", "1") == "1"              # 0 = الرجوع لـ memo23 وحدها
+X_CYCLE_SEC = int(E("X_CYCLE_SEC", "540"))      # أقصى وقت لبدء بحوث جديدة في الدورة (ثانية)
+X_RUN_EVERY_MIN = int(E("X_RUN_EVERY_MIN", "150"))  # memo23: بعد كم دقيقة تأخير تستلم، وأقل فاصل بين تشغيلاتها
 X_RUNS_DAY = int(E("X_RUNS_DAY", "10"))         # أقصى تشغيلات في اليوم (حد المجاني)
 X_RUN_TWEETS = int(E("X_RUN_TWEETS", "100"))    # أقصى تغريدات للتشغيل (حد المجاني؛ والسقف الفعلي ينزل حسب الرصيد)
 X_QUERY_TWEETS = int(E("X_QUERY_TWEETS", "40"))  # أقصى تغريدات لكل بحث، حتى لا يأكل بحث واحد التشغيل
