@@ -73,7 +73,9 @@ def sweep(qs, cur, max_items, run, only=None):
     t0, gs = time.time(), groups(qs)
     rank = {id(g): i for i, g in enumerate(gs)}
     lag = lambda g: min(cur[k] for k in g[0])
-    order = gs[:FIRST] + sorted(gs[FIRST:], key=lambda g: (lag(g), rank[id(g)]))
+    # اسم الهيئة أول كل دورة، ثم الشكاوى والتجارب (الأقدم أولًا فلا يتأخر واحد مرتين متتاليتين)، ثم العام
+    by_age = lambda part: sorted(part, key=lambda g: (lag(g), rank[id(g)]))
+    order = gs[:1] + by_age(gs[1:FIRST]) + by_age(gs[FIRST:])
     if only:
         order = order[:only]
     db, done, caps, bad, runs, got, err, slow = {}, {}, [], 0, 0, 0, "", 0.0
