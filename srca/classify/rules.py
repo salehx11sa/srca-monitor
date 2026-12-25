@@ -40,7 +40,7 @@ def prefilter(it, blocked_authors=()):
     s = blob(it)
     if it.get("author", "").lower() in blocked_authors:
         return False, "حساب استبعدته أنت سابقًا"
-    if re.search(r"mediasrca|spokesman_srca|MutaahebSA", s, re.I):
+    if re.search(r"mediasrca|spokesman_srca|MutaahebSA|alowaisjalal|جلال العويس[يى]", s, re.I):
         return True, ""  # الإشارة للحساب الرسمي تُراجع دائمًا (درس من أداة الجمع)
     if it.get("platform") == "app":
         return True, ""  # تقييمات تطبيقات الهيئة متعلقة بطبيعتها
