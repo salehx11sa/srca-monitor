@@ -81,6 +81,8 @@ def collect_source(name, start):
         res = prim(cut)
         items, info = res if isinstance(res, tuple) else (res, {})
         detail = _how(info)
+        if detail.startswith("NOT_DUE"):  # X بين موعدين: لا يتغير شيء في حالته
+            return [], "skip " + detail
         if st.get("mode") != "nokey":
             _notice(name, "primary", st.get("mode"))
         store.src_set(name, last_ok=iso(start), mode="primary", fails=0, last_error="")  # last_cut بعد حفظ المنشورات (run)

@@ -31,10 +31,12 @@ X_AUTH_TOKEN_2 = E("X_AUTH_TOKEN_2")          # حساب X الاحتياطي (�
 # 2026-11-28: حساب الرصد في X أُوقف (البحث الآلي يخالف قواعد X) ← X صار عبر Apify بحساب خاص بالرصد بدون أي حساب X.
 X_APIFY_TOKEN = E("X_APIFY_TOKEN")            # مفتاح Apify الخاص برصد X (لا يُخلط مع APIFY_TOKEN المشترك)
 X_APIFY_MARGIN = float(E("X_APIFY_MARGIN", "0.4"))  # يوقف X قبل نفاد رصيد Apify الشهري بهذا المقدار ($)
-X_APIFY_RUNS = int(E("X_APIFY_RUNS", "1"))      # تشغيلات Apify للبحث في الدورة (المجاني يقبل ~2–3 بالساعة)
-X_APIFY_TERMS = int(E("X_APIFY_TERMS", "4"))    # بحوث في التشغيل الواحد بالتناوب (المجاني يقبل 5 ويتوقف بعد ~4 طلبات)
-X_APIFY_MAX = int(E("X_APIFY_MAX", "40"))       # أقصى تغريدات للتشغيل (حد المجاني 40 عبر API)
-X_APIFY_CONTEXT = E("X_APIFY_CONTEXT", "1") == "1"  # جلب أصل الردود بتشغيل إضافي (يُتجاوز تلقائيًا لو البحث مرفوض)
+# 2026-12-25: الأداة صارت memo23 (kaitoeasyapi أُغلقت). المجاني: 10 تشغيلات/يوم و100 تغريدة/تشغيل ← كل البحوث كل ساعتين ونصف
+X_RUN_EVERY_MIN = int(E("X_RUN_EVERY_MIN", "150"))  # دقائق بين تشغيلات X
+X_RUNS_DAY = int(E("X_RUNS_DAY", "10"))         # أقصى تشغيلات في اليوم (حد المجاني)
+X_RUN_TWEETS = int(E("X_RUN_TWEETS", "100"))    # أقصى تغريدات للتشغيل (حد المجاني؛ والسقف الفعلي ينزل حسب الرصيد)
+X_QUERY_TWEETS = int(E("X_QUERY_TWEETS", "40"))  # أقصى تغريدات لكل بحث، حتى لا يأكل بحث واحد التشغيل
+X_APIFY_CONTEXT = E("X_APIFY_CONTEXT", "0") == "1"  # جلب أصل الردود غير المحفوظ (مدفوع ويستهلك تشغيلًا) — مقفل
 X_USE_BROWSER = E("X_USE_BROWSER", "0") == "1"      # الطريقة القديمة بحساب X — مقفلة حتى لا يُوقف حساب ثاني
 TIKTOK_COOKIES = E("TIKTOK_COOKIES")          # لم يعد مستخدمًا (تيك توك صار عبر Apify)
 APIFY_TOKEN = E("APIFY_TOKEN")
