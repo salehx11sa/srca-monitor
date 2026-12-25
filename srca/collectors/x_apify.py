@@ -1,13 +1,12 @@
-"""X عبر Apify (أداة memo23/x-twitter-search-scraper): بدون متصفح وبدون أي حساب X لصالح، فلا يوجد حساب يُوقف.
+"""X عبر Apify: بدون متصفح وبدون أي حساب X لصالح، فلا يوجد حساب يُوقف.
 
-تحديث 25 ديس 2026: أداة kaitoeasyapi أُغلقت نهائيًا في 19 ديس (TwitterAPI.io توقفت، HTTP 410) ← انتقلنا إلى memo23.
-حدود الخطة المجانية فيها: 10 تشغيلات في اليوم (تتجدد 00:00 UTC) و100 تغريدة للتشغيل. السعر: 0.005$ للتشغيل + 0.0004$ للتغريدة.
-- كل البحوث الـ21 في تشغيل واحد كل ساعتين ونصف (X_RUN_EVERY_MIN)؛ الدورات بينها ترجع NOT_DUE ولا تكلف شيئًا.
-- لكل بحث مؤشر خاص (x_cursor = آخر وقت غُطّي فيه) ← البحث يكمل من نقطته (حد أقصى 24 ساعة)، والأقدم تغطيةً أولًا.
-- سجل التشغيل يذكر كل بحث وعدد نتائجه: يتقدم مؤشر ما اكتمل فقط. صفر بسبب ضيق الوقت أو السقف لا يُعد اكتمالًا.
-- سقف كل تشغيل يُحسب من الرصيد المتبقي والأيام الباقية في الشهر، فيكفي رصيد 5$ المجاني الشهر كله.
-- سياق الردود من المحفوظ فقط (جلبه مدفوع 0.003$ للتغريدة ويستهلك تشغيلًا) إلا إذا X_APIFY_CONTEXT=1.
-- المفتاح: X_APIFY_TOKEN (حساب Apify خاص بالرصد) — لا يُستخدم APIFY_TOKEN لأنه مشترك مع مشاريع أخرى."""
+الأساسي: x_xfeed.py (كل البحوث كل نصف ساعة). الاحتياط: memo23/x-twitter-search-scraper هنا، ينام ما دام الأساسي يغطي،
+ويشتغل لحاله لأي بحث تأخرت تغطيته ساعتين ونصف (X_RUN_EVERY_MIN).
+- مؤشر واحد مشترك لكل بحث (x_cursor = آخر وقت غُطّي فيه) ← التبديل بين الأداتين بلا فجوة ولا تكرار (حد أقصى 24 ساعة).
+- حدود memo23 المجانية: 10 تشغيلات في اليوم (تتجدد 00:00 UTC) و100 تغريدة للتشغيل. 0.005$ للتشغيل + 0.0004$ للتغريدة.
+- سجل memo23 يذكر كل بحث وعدد نتائجه: يتقدم مؤشر ما اكتمل فقط. صفر بسبب ضيق الوقت أو السقف لا يُعد اكتمالًا.
+- سياق الردود من المحفوظ فقط إلا إذا X_APIFY_CONTEXT=1.
+- المفتاح: X_APIFY_TOKEN (حساب Apify خاص بالهلال)."""
 import json, re, time
 from datetime import datetime
 from pathlib import Path
@@ -31,7 +30,8 @@ class SourceDown(Exception):
 def _qs():
     """يقرأ كلمات البحث من x_collector.js حتى تبقى مصدرًا واحدًا."""
     js = (Path(__file__).parent / "x_collector.js").read_text(encoding="utf-8")
-    neg = re.search(r"const NEG = '([^']*)'", js).group(1)
+    global NEG
+    neg = NEG = re.search(r"const NEG = '([^']*)'", js).group(1)
     block = js[js.index("S.QS = {"):js.index("};", js.index("S.QS = {"))]
     out = {}
     for m in re.finditer(r"^\s*([A-Z]):\s*'([^']*)'(\s*\+\s*NEG)?", block, re.M):
@@ -41,6 +41,7 @@ def _qs():
     return out
 
 
+NEG = ""
 QS = _qs()
 
 
@@ -113,10 +114,10 @@ def _parse_log(txt, terms, max_items):
             "runs": f"{lim.group(1)}/{lim.group(2)}" if lim else ""}
 
 
-def _run(body, cap_usd, timeout=330):
+def _run(body, cap_usd, actor=ACTOR, secs=300):
     """تشغيل واحد للأداة ← (الصفوف، نص السجل، وقت البداية)."""
     # بلا إعادة محاولة عند الإطلاق: طلب مكرر = تشغيل ثانٍ محسوب من العشرة
-    r = post(f"{API}/acts/{ACTOR}/runs", params={"waitForFinish": 60, "maxTotalChargeUsd": round(cap_usd, 4), "timeout": 300},
+    r = post(f"{API}/acts/{actor}/runs", params={"waitForFinish": 60, "maxTotalChargeUsd": round(cap_usd, 4), "timeout": secs},
              json=body, headers=_h(), retries=0, timeout=90)
     if r.status_code == 401:
         raise SourceDown("NO_KEY bad token")
@@ -125,21 +126,25 @@ def _run(body, cap_usd, timeout=330):
     if r.status_code not in (200, 201):
         raise RuntimeError(f"HTTP{r.status_code} {r.text[:100]}")
     run = (r.json() or {}).get("data") or {}
-    rid, t_end = run.get("id"), time.time() + timeout
+    rid, t_end = run.get("id"), time.time() + secs + 30
     while run.get("status") in ("READY", "RUNNING") and time.time() < t_end:
         r = get(f"{API}/actor-runs/{rid}", params={"waitForFinish": 60}, headers=_h(), retries=1, timeout=90)
         run = (r.json() or {}).get("data") or run
-    if run.get("status") not in ("SUCCEEDED", "TIMED-OUT"):
-        raise RuntimeError(f"RUN_{run.get('status')}")
+    memo = actor == ACTOR
+    if run.get("status") not in (("SUCCEEDED", "TIMED-OUT") if memo else ("SUCCEEDED",)):
+        raise RuntimeError(f"RUN_{run.get('status')} {run.get('statusMessage') or ''}"[:110])
     r = get(f"{API}/datasets/{run.get('defaultDatasetId')}/items", params={"clean": 1, "format": "json"},
             headers=_h(), retries=1, timeout=40)
     d = r.json() if r.status_code == 200 else None
     if not isinstance(d, list):
         raise RuntimeError("BAD_RESPONSE")
-    tw = [t for t in d if isinstance(t, dict) and t.get("type") in ("tweet", "reply") and t.get("tweetId")]
+    if memo:
+        tw = [t for t in d if isinstance(t, dict) and t.get("type") in ("tweet", "reply") and t.get("tweetId")]
+    else:
+        tw = [t for t in d if isinstance(t, dict) and t.get("item_type") == "tweet" and t.get("id")]
     if d and not tw:
         raise RuntimeError("BAD_FIELDS")  # تغيّر شكل المخرجات: عطل صريح بدل صفر صامت
-    return tw, _get_log(rid), run.get("startedAt")
+    return tw, _get_log(rid) if memo else "", _ts(run.get("startedAt"))
 
 
 def _conv(t):
@@ -302,48 +307,18 @@ def _slot():
     return st, (nxt if time.time() < nxt - 300 else None)  # 5 دقائق سماح لأن الدورة لا تبدأ بالثانية
 
 
-def collect(cut_unix, keys=None, use_pending=True):
-    """يرجع (قائمة التغريدات بالشكل المختصر، الحالة). keys=None ← كل البحوث بمؤشراتها عند حلول الموعد."""
-    if not config.X_APIFY_TOKEN:
-        raise SourceDown("NO_KEY")
+def _reserve(cur, keys, usage3, full, slot):
+    """تشغيل واحد لـ memo23 للبحوث المطلوبة ← (db، المكتمل، ملاحظات، مرفوض؟)."""
     from .. import store
-    full = not keys and use_pending
-    now_u = int(time.time())
-    if full:
-        slot, nxt = _slot()
-        if nxt:
-            return [], {"status": "NOT_DUE", "rl": "next=" + (datetime.fromtimestamp(nxt, RIYADH)).strftime("%H:%M")}
-        # تُسجَّل المحاولة قبل بدايتها: أي عطل (رصيد، شبكة، انقطاع) ينتظر موعده ولا يتكرر كل نصف ساعة
-        slot.update(last=now_u, fails=(slot.get("fails") or 0) + 1)
-        store.kv_set("x_slot", slot)
-    used, cap, days = usage()
-    max_items = _budget(used, cap, days)
-    floor = now_u - FLOOR_H * 3600
-    cur = {}
-    if full:
-        try:
-            cur = {k: int(v) for k, v in (store.kv_get("x_cursor") or {}).items()
-                   if k in QS and isinstance(v, (int, float))}
-        except Exception:
-            cur = {}
-        for k in QS:
-            cur[k] = max(cur.get(k, cut_unix), floor)
-    pool = [k for k in (keys or QS) if k in QS] or list(QS)[:1]
-    batch = _pick(pool, cur, len(pool)) if full else pool[:3]
+    max_items = _budget(*usage3)
+    batch = _pick(keys, cur, len(keys))
     qmax = min(max_items, config.X_QUERY_TWEETS, max(20, max_items // 3))  # حتى لا يأكل بحث كثيف حصة غيره
-    terms = [f"({QS[k]}) since_time:{cur.get(k, cut_unix)}" for k in batch]
-    t0 = time.time()
+    terms = [f"({QS[k]}) since_time:{cur[k]}" for k in batch]
     if full:
         slot["n"] = slot.get("n", 0) + 1
         store.kv_set("x_slot", slot)
-    try:
-        tw, txt, started = _run({"searchQueries": terms, "searchType": "Latest", "maxItems": max_items,
-                                 "maxTweetsPerQuery": qmax, "includeProfile": False},
-                                START_USD + (max_items + 5) * TWEET_USD)
-    except SourceDown:
-        raise
-    except Exception as e:
-        raise SourceDown(f"RUN {type(e).__name__}: {str(e)[:90]}")
+    tw, txt, started = _run({"searchQueries": terms, "searchType": "Latest", "maxItems": max_items,
+                             "maxTweetsPerQuery": qmax, "includeProfile": False}, START_USD + (max_items + 5) * TWEET_USD)
     info = _parse_log(txt, terms, max_items)
     db, per, by_q = {}, {k: 0 for k in batch}, {_nq(q): k for q, k in zip(terms, batch)}
     for raw in tw:
@@ -356,20 +331,85 @@ def collect(cut_unix, keys=None, use_pending=True):
         if t["id"] not in db:
             t["qs"] = hit
             db[t["id"]] = t
-    done_keys = [batch[i] for i in sorted(info["done"])]
+    ok = [batch[i] for i in sorted(info["done"])]
     if not info["log"]:  # تعذر قراءة السجل: يكتمل فقط ما رجّع شيئًا والسقف لم يُبلغ
-        done_keys = [k for k in batch if per[k]] if len(tw) < max_items else []
-    qlog = [{"k": k, "got": per[k], "status": ("CAP" if per[k] >= qmax else "end") if k in done_keys else "CUT"} for k in batch]
-    notes = [n for n, on in (("DEADLINE", info["dead"]), ("FULL", info["full"]), ("NOLOG", not info["log"])) if on]
-    throttled = info["throttled"] and not db
+        ok = [k for k in batch if per[k]] if len(tw) < max_items else []
+    caps = "".join(k for k in ok if per[k] >= qmax)
+    notes = [n for n, on in (("DEADLINE", info["dead"]), ("FULL", info["full"]), ("NOLOG", not info["log"]),
+                             ("CAP:" + caps, caps), ("run=" + info["runs"], info["runs"])) if on]
+    return db, {k: started or time.time() for k in ok}, notes, info["throttled"] and not db
+
+
+def collect(cut_unix, keys=None, use_pending=True):
+    """يرجع (قائمة التغريدات بالشكل المختصر، الحالة). keys=None ← دورة كاملة بمؤشراتها."""
+    if not config.X_APIFY_TOKEN:
+        raise SourceDown("NO_KEY")
+    from .. import store
+    from . import x_xfeed
+    full = not keys and use_pending
+    now_u = int(time.time())
+    cur = {}
     if full:
-        started = _ts(started) or now_u
-        for k in done_keys:
-            cur[k] = max(cur[k], started - OVERLAP)
-        store.kv_set("x_cursor", cur)
-        if db or done_keys:
-            slot["fails"] = 0
+        try:
+            cur = {k: int(v) for k, v in (store.kv_get("x_cursor") or {}).items()
+                   if k in QS and isinstance(v, (int, float))}
+        except Exception:
+            cur = {}
+    for k in QS:
+        cur[k] = max(cur.get(k, cut_unix), now_u - FLOOR_H * 3600)
+    used, cap, days = usage()
+
+    # 1) الأساسي
+    db, done, notes, err, runs, sec = {}, {}, [], "", 0, 0
+    n = x_xfeed.budget(used, cap, days) if config.X_XFEED else None
+    if n:
+        r = x_xfeed.sweep(QS, cur, n, _run, only=None if full else 2)
+        db, done, err, runs, sec = r["db"], r["done"], r["err"], r["runs"], r["sec"]
+        notes = [f"xfeed={runs}/{r['total']}", f"{sec}s", f"slow={r['slow']}s"] + r["notes"]
+        if err:
+            notes.append("err=" + err)
+    elif config.X_XFEED:
+        err = f"BUDGET رصيد Apify للرصد {used:.2f}$ من {cap:.0f}$"
+    main_ok = bool(done)
+    _advance(cur, done)
+
+    # 2) الاحتياط: فقط لما تأخرت تغطيته ساعتين ونصف، وفي موعد memo23
+    late = [k for k in QS if now_u - cur[k] >= config.X_RUN_EVERY_MIN * 60 - 300]
+    reserve, throttled, r_err, nxt = False, False, "", None
+    if full and late:
+        slot, nxt = _slot()
+        if not nxt:
+            # تُسجَّل المحاولة قبل بدايتها: أي عطل ينتظر موعده ولا يتكرر كل نصف ساعة
+            slot.update(last=now_u, fails=(slot.get("fails") or 0) + 1)
             store.kv_set("x_slot", slot)
+            try:
+                db2, done2, notes2, throttled = _reserve(cur, late, (used, cap, days), full, slot)
+                for i, t in db2.items():
+                    db.setdefault(i, t)
+                _advance(cur, done2)
+                done.update(done2)
+                notes += ["memo:" + "".join(done2)] + notes2
+                reserve = bool(done2 or db2)
+                if reserve:
+                    slot["fails"] = 0
+                    store.kv_set("x_slot", slot)
+            except SourceDown as e:
+                r_err = str(e)
+            except Exception as e:
+                r_err = f"{type(e).__name__}: {str(e)[:90]}"
+    if full:
+        store.kv_set("x_cursor", cur)
+
+    if not done and not db:
+        if throttled:
+            status = "THROTTLED"
+        elif full and (nxt or not late):  # الأساسي تعثر والاحتياط لم يحن موعده: لا يُحكم على الدورة
+            return [], {"status": "NOT_DUE", "rl": f"xfeed تعثر ({err}) والاحتياط " + (
+                "next=" + datetime.fromtimestamp(nxt, RIYADH).strftime("%H:%M") if nxt else "ينتظر")}
+        else:
+            raise SourceDown(f"xfeed: {err or '-'} | memo: {r_err or '-'}"[:140])
+    else:
+        status = "DONE" if main_ok else "DONE_RESERVE"
     if db:
         try:
             _context(db)
@@ -377,25 +417,22 @@ def collect(cut_unix, keys=None, use_pending=True):
             raise
         except Exception as e:
             log.warning("X: تعذر جلب سياق الردود: %s", str(e)[:120])
-    status = "THROTTLED" if throttled else ("DONE" if db or done_keys else "FAILED_QUERIES")
-    caps = [q["k"] for q in qlog if q["status"] == "CAP"]
-    if caps:
-        log.info("X: بحوث وصلت السقف (ممكن فاتها شي): %s", ",".join(caps))
-        notes.append("CAP:" + "".join(caps))
     u2, c2, _ = usage()
     if u2 is None:
         u2, c2 = used, cap
     else:
         store.kv_set("x_apify_usage", {"used": round(u2, 3), "cap": c2})
-    log.info("X (Apify): %s تغريدة، %s بحث مكتمل %s في %.0f ث", len(db), len(done_keys), ",".join(notes), time.time() - t0)
-    rl = f"apify {u2:.2f}/{c2:.0f}$" if u2 is not None else "apify"
-    rl += f" max={max_items}" + (f" run={info['runs']}" if info["runs"] else "")
-    if cur:
+    log.info("X (Apify): %s تغريدة، %s بحث مكتمل، %s", len(db), len(done), " ".join(notes))
+    rl = (f"apify {u2:.2f}/{c2:.0f}$" if u2 is not None else "apify") + (f" max={n}" if n else "")
+    if full:
         rl += f" lag={round((now_u - min(cur.values())) / 3600, 1)}h"
-    if notes:
-        rl += " " + ",".join(notes)
-    return list(db.values()), {"status": status, "queries": qlog, "done": len(done_keys), "total": len(batch), "rl": rl,
-                               "account": "apify", "keys": "".join(done_keys)}
+    return list(db.values()), {"status": status, "done": len(done), "total": len(QS), "rl": " ".join([rl] + notes),
+                               "account": "apify", "keys": "".join(done)}
+
+
+def _advance(cur, done):
+    for k, started in done.items():
+        cur[k] = max(cur[k], int(started) - OVERLAP)
 
 
 def _ts(s):
