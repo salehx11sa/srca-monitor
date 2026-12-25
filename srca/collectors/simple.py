@@ -80,7 +80,13 @@ def _rel_time(s):
     return now() - timedelta(hours=n * mult)
 
 
+def _back(cut_dt, hours):
+    """نرجع للخلف أكثر من آخر دورة: بعض المصادر تُظهر الجديد متأخرًا، والمحفوظ سابقًا لا يتكرر (store.add_items)."""
+    return min(cut_dt, now() - timedelta(hours=hours))
+
+
 def youtube_primary(cut_dt):
+    cut_dt = _back(cut_dt, 24)  # الفيديو قد يظهر في البحث بعد نشره بساعات
     out = []
     if config.YOUTUBE_KEY:
         for q in YT_Q:
@@ -140,6 +146,7 @@ TG_REL = re.compile(r"الهلال الأحمر|الهلال الاحمر|هيئ
 
 
 def telegram_primary(cut_dt):
+    cut_dt = _back(cut_dt, 2)
     out, ok = [], 0
     for ch in config.TELEGRAM_CHANNELS:
         r = get(f"https://t.me/s/{ch}")
@@ -167,6 +174,7 @@ def telegram_fallback(cut_dt):
 
 # ---------- تقييمات التطبيقات ----------
 def apps_primary(cut_dt):
+    cut_dt = _back(cut_dt, 48)  # التقييم يظهر في المتجر بعد كتابته بساعات، وأحيانًا بيوم
     from google_play_scraper import reviews, Sort
     out = []
     for app in config.PLAY_APPS:
