@@ -11,8 +11,10 @@ from .util import get, post, log, now, iso, parse_dt, riyadh, RIYADH
 
 NAMES = {"x": "X", "tiktok": "تيك توك", "news": "الأخبار", "youtube": "يوتيوب", "telegram": "قنوات تيليجرام",
          "apps": "تقييمات التطبيقات", "reddit": "ريديت", "web": "المنتديات والمواقع", "maps": "خرائط قوقل"}
-# كل كم دقيقة يُفحص كل مصدر (X كل دورة). ريديت كل 12 ساعة: ما يجيب شي تقريبًا، ووفّرنا بحثه لتيك توك
-EVERY = {"x": 0, "tiktok": 0, "news": 0, "youtube": 120, "telegram": 60, "apps": 360, "reddit": 720, "web": 720, "maps": 1440}
+# كل كم دقيقة يُفحص كل مصدر (0 = كل دورة، أي كل نصف ساعة). ريديت كل 12 ساعة: ما يجيب شي تقريبًا، ووفّرنا بحثه لتيك توك
+EVERY = {"x": 0, "tiktok": 0, "news": 0, "youtube": 0, "telegram": 0, "apps": 0, "reddit": 720, "web": 720, "maps": 1440}
+# بديل يستهلك بحث الويب (30 بحثًا يوميًا مشتركة): لو تعطل الأساسي لا يُستدعى البديل إلا كل كذا دقيقة
+FB_EVERY = {"youtube": 240}
 SOURCES = {
     "x": (x.collect, x.fallback),
     "tiktok": (tiktok.primary, tiktok.fallback),
@@ -91,6 +93,12 @@ def collect_source(name, start):
         err = f"{type(e).__name__}: {str(e)[:150]}"
         nokey = any(k in str(e) for k in ("NO_ACCOUNT", "NO_KEY", "NO_SEARCH_KEY"))
     try:
+        wait, last_fb = FB_EVERY.get(name), store.kv_get("fb_last:" + name)
+        if wait and last_fb and now() - parse_dt(last_fb) < timedelta(minutes=wait - 5):
+            _notice(name, "fallback", st.get("mode"))
+            return [], "fallback (" + err + ") ينتظر موعد البديل"
+        if wait:
+            store.kv_set("fb_last:" + name, iso(start))
         items = fb(cut)
         if items is None:
             raise RuntimeError("no fallback")
